@@ -1,0 +1,110 @@
+name: Build ImmortalWrt N60
+
+# 手动在 Actions 页面触发，也可在推送到 openwrt-24.10-6.6 分支后自动触发
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - openwrt-24.10-6.6
+
+env:
+  # 源码分支（与上游 README 一致）
+  SOURCE_BRANCH: openwrt-24.10-6.6
+  # 目标设备：netcore_n60（Netcore N60, MT7986A, SPI-NAND）
+  TARGET_PROFILE: netcore_n60
+  # 本仓库内自带的 N60 defconfig（复制为 .config）
+  DEFCONFIG: defconfig/n60.config
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    concurrency:
+      group: n60-build
+      cancel-in-progress: true
+
+    steps:
+      - name: Checkout own fork
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github
+            defconfig
+            files
+          sparse-checkout-cone-mode: false
+
+      - name: Cache dl / build tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            openwrt/dl
+            openwrt/staging_dir/host
+            openwrt/staging_dir/toolchain-*
+          key: n60-build-${{ hashFiles('defconfig/n60.config') }}
+          restore-keys: n60-build-
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo apt-get update -y
+          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib \
+            g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
+            ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
+            upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+
+      - name: Clone source
+        run: |
+          git clone --depth 1 --branch "${SOURCE_BRANCH}" --single-branch \
+            https://github.com/padavanonly/immortalwrt-mt798x-mtwifi.git openwrt
+          cd openwrt
+
+      - name: Apply local defconfig
+        run: |
+          cd openwrt
+          cp ../${DEFCONFIG} .config
+          # 把本仓库内 files/ 下的自定义配置按相对路径并入固件根目录
+          if [ -d ../files ]; then
+            cp -a ../files/. files/
+          fi
+
+      - name: Update feeds
+        run: |
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure target
+        run: |
+          cd openwrt
+          # 依据 .config 刷新并补齐缺失项
+          make defconfig
+          # 锁定目标设备，避免 multi-profile 带出其他型号
+          echo "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_${TARGET_PROFILE}=y" >> .config
+          make defconfig
+
+      - name: Download and compile
+        run: |
+          cd openwrt
+          make download -j8
+          make -j$(nproc) V=s || make -j1 V=s
+
+      - name: Collect firmware images
+        run: |
+          mkdir -p ../firmware
+          cd openwrt/bin/targets/mediatek/filogic/
+          # 仅保留 N60 相关镜像：sysupgrade / recovery(initramfs) / fip / preloader
+          find . -maxdepth 1 -type f \( \
+            -iname "*netcore_n60*" -o -iname "*netcore-n60*" \) -exec cp -v {} ../../../../firmware/ \;
+          ls -lh ../../../../firmware/
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-netcore-n60
+          path: firmware/
+          retention-days: 14
+          if-no-files-found: error
