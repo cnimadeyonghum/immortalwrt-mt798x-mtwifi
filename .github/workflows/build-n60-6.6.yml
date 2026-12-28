@@ -95,12 +95,13 @@ jobs:
 
       - name: Collect firmware images
         run: |
-          mkdir -p ../firmware
+          FW="${{ github.workspace }}/firmware"
+          mkdir -p "$FW"
           cd openwrt/bin/targets/mediatek/filogic/
           # 仅保留 N60 相关镜像：sysupgrade / recovery(initramfs) / fip / preloader
           find . -maxdepth 1 -type f \( \
-            -iname "*netcore_n60*" -o -iname "*netcore-n60*" \) -exec cp -v {} ../../../../firmware/ \;
-          ls -lh ../../../../firmware/
+            -iname "*netcore_n60*" -o -iname "*netcore-n60*" \) -exec cp -v {} "$FW/" \;
+          ls -lh "$FW"
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
